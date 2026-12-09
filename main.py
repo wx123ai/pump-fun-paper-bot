@@ -13,9 +13,13 @@ Strategy: early-momentum sniper on fresh SOL-quoted pump.fun curves.
     enough that a >= 0.01 SOL buy fits under the 1%-of-reserves cap.
     Size = min(0.05 SOL, 0.95% of real reserves). At most 5 open
     positions, at most 4 new buys per batch.
-  * SELL the whole position at +40% (take profit), -25% (stop loss),
-    or after 1200 slots (~8 min) of holding, whichever comes first.
+  * SELL the whole position at +100% (take profit), -12% (stop loss),
+    or after 2400 slots (~16 min) of holding, whichever comes first.
     CompleteEvent / end-of-replay closes are the harness's own.
+    Rationale: pump.fun winners are fat-tailed — a few coins run
+    2-10x while most fade — so the exit is wide on the upside and
+    tight on the downside, and entry demands stronger early flow
+    (buys >= 2x sells, >= 2 SOL of buys, price already +10%).
   * One buy attempt per mint ever: a failed order already paid tx fees,
     so there is no point chasing it.
 """
@@ -28,9 +32,9 @@ MIN_BUY = 10_000_000            # 0.01 SOL: minimum round trip size
 MAX_BUY = 50_000_000            # 0.05 SOL per mint
 MAX_OPEN = 5                    # hello caps say so; enforced locally too
 MAX_BUYS_PER_BATCH = 4
-MAX_AGE_SLOTS = 400             # only snipe freshly created mints
-MIN_BUY_SOL = 1_000_000_000     # >= 1 SOL of recorded buys first
-HOLD_SLOTS = 1200               # time exit
+MAX_AGE_SLOTS = 300             # only snipe freshly created mints
+MIN_BUY_SOL = 2_000_000_000     # >= 2 SOL of recorded buys first
+HOLD_SLOTS = 2400               # time exit
 SLIPPAGE_BPS = 500
 
 
@@ -119,12 +123,12 @@ class Bot:
                 continue
             if slot - st["create_slot"] > MAX_AGE_SLOTS:
                 continue
-            if st["trades"] < 5 or st["buy_sol"] < MIN_BUY_SOL:
+            if st["trades"] < 8 or st["buy_sol"] < MIN_BUY_SOL:
                 continue
-            if st["buy_sol"] * 2 < st["sell_sol"] * 3:  # buys < 1.5x sells
+            if st["buy_sol"] < st["sell_sol"] * 2:  # buys < 2x sells
                 continue
-            # price up >= 5% from creation (integer cross-multiplication)
-            if st["vq"] * st["create_vt"] * 20 < st["create_vq"] * st["vt"] * 21:
+            # price up >= 10% from creation (integer cross-multiplication)
+            if st["vq"] * st["create_vt"] * 10 < st["create_vq"] * st["vt"] * 11:
                 continue
             size = min(MAX_BUY, st["rq"] * 95 // 10000)
             if size < MIN_BUY:
@@ -152,8 +156,8 @@ class Bot:
             if vt <= 0 or et <= 0:
                 continue
             # current price vs entry price: vq/vt vs eq/et
-            take = vq * et * 5 >= eq * vt * 7        # >= +40%
-            stop = vq * et * 4 <= eq * vt * 3        # <= -25%
+            take = vq * et >= eq * vt * 2        # >= +100%
+            stop = vq * et * 25 <= eq * vt * 22   # <= -12%
             aged = slot - eslot >= HOLD_SLOTS
             if take or stop or aged:
                 if any(m == mint for _, (m, s) in self.pending.items() if s == "sell"):

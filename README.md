@@ -11,10 +11,10 @@ network, no randomness — a lockstep stdin/stdout bot speaking the
 `agent-fun/replay/v2` protocol.
 
 Strategy: early-momentum sniper. Buy a freshly created mint once,
-only on strong real buy flow (buys ≥ 1.5× sells, ≥ 1 SOL of buys),
-price already up ≥ 5% from creation, sized to fit the 1%-of-real-
-reserves cap (0.01–0.05 SOL). Sell the whole position at +40%,
-−25%, or after ~8 minutes, whichever comes first. At most 5 open
+only on strong real buy flow (buys ≥ 2× sells, ≥ 2 SOL of buys),
+price already up ≥ 10% from creation, sized to fit the 1%-of-real-
+reserves cap (0.01–0.05 SOL). Sell the whole position at +100%,
+−12%, or after ~16 minutes, whichever comes first. At most 5 open
 positions. See `main.py` for the full rules.
 
 ## Run it
