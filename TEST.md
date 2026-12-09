@@ -37,6 +37,27 @@ correctly skipped). Result: exit 0; batch 0 buys 17100000 lamports;
 batch 2 sells all 500000 tokens at the +50% mark (TP +15%
 triggered). A 6-distinct-buyer launch is skipped by design.
 
-## Test 5 — grade-local v3 (launch sniper)
+## Test 5 — grade-local v3 (launch sniper: TP +15% / SL -12%, 10-slot hold)
 
-(TODO: fill in after running `grade-local`.)
+Net PnL **≈ -0.31 SOL** (at 2x fees -0.57 SOL), 288 coins hold a
+round trip ≥ 0.01 SOL, guardrails met. Big improvement over v1/v2:
+clean-launch filters + fast exits cut the bleed by ~8x.
+
+## Test 6 — grade-local v4 (TP +25% / SL -10%, 30-slot hold, 2nd buy)
+
+Net PnL **-0.315 SOL** (90% interval -0.47 .. -0.15), 584 fills
+over 290 coins, 292 round trips, win rate 15.8%, max drawdown
+3.3%, 0 rejected, 8 failed, guardrails met. Statistically the
+same as v3; kept as the submitted version for its much lower
+drawdown. Gross PnL before fees ≈ -0.05 SOL: the strategy is
+roughly breakeven before the ~0.27 SOL of curve + tx fees.
+
+## Test 7 — house references graded on the same dev window
+
+- baseline-equal-weight (buy every coin, never sell): net PnL
+  -0.019 SOL but only 5 fills / 5 coins — the 5-position cap
+  strands it, guardrails NOT met.
+- pilot/sniper (the kit's shipped tuned sniper): net PnL -0.49 SOL,
+  845 fills, 353 round trips, win rate 12.5%. Our v4 (-0.315 SOL)
+  beats it on this window; the dev window is hard for the whole
+  strategy family and the final window is different data.
