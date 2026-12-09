@@ -6,20 +6,21 @@ reads hello / batch lines on stdin, writes exactly one reply line per
 batch, exits quietly on done. Standard library only, no network, no
 clock, no randomness.
 
-Strategy: early-momentum sniper on fresh SOL-quoted pump.fun curves.
-  * BUY a mint once, soon after creation, only when real buy flow is
-    strong (buy SOL >= 1.5x sell SOL, >= 1 SOL of buys), the price is
-    already up >= 5% from creation, and real SOL reserves are deep
-    enough that a >= 0.01 SOL buy fits under the 1%-of-reserves cap.
-    Size = min(0.05 SOL, 0.95% of real reserves). At most 5 open
-    positions, at most 4 new buys per batch.
-  * SELL the whole position at +100% (take profit), -12% (stop loss),
-    or after 2400 slots (~16 min) of holding, whichever comes first.
-    CompleteEvent / end-of-replay closes are the harness's own.
-    Rationale: pump.fun winners are fat-tailed — a few coins run
-    2-10x while most fade — so the exit is wide on the upside and
-    tight on the downside, and entry demands stronger early flow
-    (buys >= 2x sells, >= 2 SOL of buys, price already +10%).
+Strategy: launch sniper on fresh SOL-quoted pump.fun curves.
+  * BUY a mint once, within a few slots of creation, only when the
+    launch looks clean: real SOL reserves >= 0.5 SOL, the creator's
+    own buys total <= 2.5 SOL, the creator has not sold, at most 4
+    distinct non-creator buyers have piled in (a launch bundled by
+    many wallets is a dump in waiting), sells are small next to buys,
+    and the price has not already run away (+50% cap). Size =
+    min(0.05 SOL, 0.95% of real reserves), at least 0.01 SOL so the
+    round trip counts toward the 20-coin guardrail. At most 5 open
+    positions, at most 4 new buys per batch. Only mints touched by
+    the current batch are considered, so the loop stays fast.
+  * SELL the whole position at +15% (take profit), -12% (stop loss),
+    after 10 slots of holding, or at once if the creator sells while
+    we hold. CompleteEvent / end-of-replay closes are the harness's
+    own. Buys and sells allow wide slippage so exits actually fill.
   * One buy attempt per mint ever: a failed order already paid tx fees,
     so there is no point chasing it.
 """
@@ -27,15 +28,16 @@ Strategy: early-momentum sniper on fresh SOL-quoted pump.fun curves.
 import json
 import sys
 
-LAMPORT = 1_000_000_000
 MIN_BUY = 10_000_000            # 0.01 SOL: minimum round trip size
 MAX_BUY = 50_000_000            # 0.05 SOL per mint
 MAX_OPEN = 5                    # hello caps say so; enforced locally too
 MAX_BUYS_PER_BATCH = 4
-MAX_AGE_SLOTS = 300             # only snipe freshly created mints
-MIN_BUY_SOL = 2_000_000_000     # >= 2 SOL of recorded buys first
-HOLD_SLOTS = 2400               # time exit
-SLIPPAGE_BPS = 500
+MAX_AGE_SLOTS = 5               # only snipe launches in their first slots
+MIN_REAL_SOL = 500_000_000      # >= 0.5 SOL of real reserves first
+MAX_DEV_BUY = 2_500_000_000     # creator's own buys at most 2.5 SOL
+MAX_BUYERS = 4                  # distinct non-creator buyers at most
+HOLD_SLOTS = 10                 # fast scalp: never hold past this
+SLIPPAGE_BPS = 10_000           # wide: fills must not be refused
 
 
 def bi(v):
@@ -46,9 +48,9 @@ class Bot:
     def __init__(self):
         self.cash = 0
         self.max_open = MAX_OPEN
-        self.mints = {}          # mint -> dict of flow stats
+        self.mints = {}          # mint -> dict of launch stats
         self.entries = {}        # mint -> (quote_lamports, token_amount, slot)
-        self.pending = {}        # client_id -> mint (buy awaiting resolution)
+        self.pending = {}        # client_id -> (mint, side)
         self.attempted = set()   # mints we already tried to buy once
         self.seq_n = 0
 
@@ -64,7 +66,10 @@ class Bot:
                     "create_slot": slot,
                     "create_vq": bi(e["virtual_quote_reserves"]),
                     "create_vt": bi(e["virtual_token_reserves"]),
+                    "creator": e.get("creator"),
+                    "dev_buy": 0, "dev_sold": False,
                     "buy_sol": 0, "sell_sol": 0, "trades": 0,
+                    "buyers": set(),
                     "vq": bi(e["virtual_quote_reserves"]),
                     "vt": bi(e["virtual_token_reserves"]),
                     "rq": 0, "complete": False,
@@ -76,13 +81,25 @@ class Bot:
                     "create_slot": slot,
                     "create_vq": bi(e["virtual_quote_reserves"]),
                     "create_vt": bi(e["virtual_token_reserves"]),
+                    "creator": e.get("creator"),
+                    "dev_buy": 0, "dev_sold": False,
                     "buy_sol": 0, "sell_sol": 0, "trades": 0,
+                    "buyers": set(),
                     "vq": 0, "vt": 0, "rq": 0, "complete": False,
                 }
-            if e.get("is_buy"):
-                st["buy_sol"] += bi(e["sol_amount"])
+            user = e.get("user")
+            is_buy = bool(e.get("is_buy"))
+            amt = bi(e["sol_amount"])
+            if user == st["creator"]:
+                if is_buy:
+                    st["dev_buy"] += amt
+                else:
+                    st["dev_sold"] = True
+            elif is_buy:
+                st["buy_sol"] += amt
+                st["buyers"].add(user)
             else:
-                st["sell_sol"] += bi(e["sol_amount"])
+                st["sell_sol"] += amt
             st["trades"] += 1
             st["vq"] = bi(e["virtual_quote_reserves"])
             st["vt"] = bi(e["virtual_token_reserves"])
@@ -106,29 +123,37 @@ class Bot:
                 bi(f["slot"]),
             )
 
+    def new_id(self, prefix):
+        self.seq_n += 1
+        return f"{prefix}{self.seq_n}"
+
     # -- decisions ----------------------------------------------------
-    def buy_candidates(self, slot, cash):
+    def buy_candidates(self, slot, cash, touched):
         held = set(self.entries)
         open_n = len(held) + len(self.pending)
         out = []
-        for mint in sorted(self.mints):
+        for mint in sorted(touched):
             if len(out) >= MAX_BUYS_PER_BATCH or open_n >= self.max_open:
                 break
             if mint in held or mint in self.attempted:
                 continue
             if any(m == mint for (m, _s) in self.pending.values()):
                 continue
-            st = self.mints[mint]
-            if st["complete"]:
+            st = self.mints.get(mint)
+            if st is None or st["complete"]:
                 continue
             if slot - st["create_slot"] > MAX_AGE_SLOTS:
                 continue
-            if st["trades"] < 8 or st["buy_sol"] < MIN_BUY_SOL:
+            if st["rq"] < MIN_REAL_SOL:
                 continue
-            if st["buy_sol"] < st["sell_sol"] * 2:  # buys < 2x sells
+            if st["dev_buy"] > MAX_DEV_BUY or st["dev_sold"]:
                 continue
-            # price up >= 10% from creation (integer cross-multiplication)
-            if st["vq"] * st["create_vt"] * 10 < st["create_vq"] * st["vt"] * 11:
+            if len(st["buyers"]) > MAX_BUYERS:
+                continue
+            if st["sell_sol"] > st["buy_sol"]:
+                continue
+            # price not already run away: <= +50% over creation
+            if st["vq"] * st["create_vt"] * 2 > st["create_vq"] * st["vt"] * 3:
                 continue
             size = min(MAX_BUY, st["rq"] * 95 // 10000)
             if size < MIN_BUY:
@@ -156,11 +181,13 @@ class Bot:
             if vt <= 0 or et <= 0:
                 continue
             # current price vs entry price: vq/vt vs eq/et
-            take = vq * et >= eq * vt * 2        # >= +100%
+            take = vq * et * 20 >= eq * vt * 23   # >= +15%
             stop = vq * et * 25 <= eq * vt * 22   # <= -12%
             aged = slot - eslot >= HOLD_SLOTS
-            if take or stop or aged:
-                if any(m == mint for _, (m, s) in self.pending.items() if s == "sell"):
+            st = self.mints.get(mint)
+            dev_dump = bool(st and st["dev_sold"])
+            if take or stop or aged or dev_dump:
+                if any(mm == mint for (mm, s) in self.pending.values() if s == "sell"):
                     continue
                 tokens = bi(pos["token_amount"])
                 if tokens > 0:
@@ -174,10 +201,6 @@ class Bot:
                         "max_slippage_bps": SLIPPAGE_BPS,
                     })
         return orders
-
-    def new_id(self, prefix):
-        self.seq_n += 1
-        return f"{prefix}{self.seq_n}"
 
     # -- main loop ----------------------------------------------------
     def run(self):
@@ -197,8 +220,11 @@ class Bot:
             if mtype != "batch":
                 continue
             slot = int(msg["slot"])
+            touched = set()
             for e in msg.get("events", []):
                 self.on_event(e, slot)
+                if e.get("mint") is not None:
+                    touched.add(e["mint"])
             for f in msg.get("fills", []):
                 self.on_fill(f)
             account = msg.get("account", {})
@@ -211,7 +237,7 @@ class Bot:
                     del self.entries[mint]
             orders = self.sell_orders(slot, msg.get("marks", []), positions)
             cash = self.cash
-            for mint, size in self.buy_candidates(slot, cash):
+            for mint, size in self.buy_candidates(slot, cash, touched):
                 cid = self.new_id("b")
                 self.pending[cid] = (mint, "buy")
                 self.attempted.add(mint)

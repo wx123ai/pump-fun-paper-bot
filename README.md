@@ -10,12 +10,13 @@ it trades 10 SOL of paper money on a live 6-hour pump.fun replay
 network, no randomness — a lockstep stdin/stdout bot speaking the
 `agent-fun/replay/v2` protocol.
 
-Strategy: early-momentum sniper. Buy a freshly created mint once,
-only on strong real buy flow (buys ≥ 2× sells, ≥ 2 SOL of buys),
-price already up ≥ 10% from creation, sized to fit the 1%-of-real-
-reserves cap (0.01–0.05 SOL). Sell the whole position at +100%,
-−12%, or after ~16 minutes, whichever comes first. At most 5 open
-positions. See `main.py` for the full rules.
+Strategy: launch sniper. Buy a mint once, within a few slots of creation,
+only when the launch looks clean: real SOL ≥ 0.5, creator buys
+≤ 2.5 SOL, creator has not sold, at most 4 distinct non-creator
+buyers, sells smaller than buys, price not already +50% over
+creation. Size 0.01–0.05 SOL (1%-of-reserves cap). Sell all at +15%,
+−12%, after 10 slots, or at once if the creator sells. At most 5
+open positions. See `main.py` for the full rules.
 
 ## Run it
 

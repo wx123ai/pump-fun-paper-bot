@@ -16,7 +16,27 @@ Result: exit code 0, no stderr.
   +40% triggered by the +50% mark).
 - Bot exited cleanly on `done` with no reply to it.
 
-## Test 2 — grade-local (dev window)
+## Test 2 — grade-local v1 (early-momentum: TP +40% / SL -25%)
 
-(TODO: fill in after running `grade-local` — net PnL, fills,
-distinct mints, max drawdown, top-3-coins share.)
+`grade-local --driver process` on the dev window (128058 events):
+net PnL **-2.53 SOL**, 1107 fills over 554 coins, 554 round trips,
+win rate 21.3%, max drawdown 25.6%, guardrails met. Losing: chasing
+after a +5% run-up with a wide stop loses to the fade.
+
+## Test 3 — grade-local v2 (stricter entry, TP +100% / SL -12%)
+
+Net PnL **≈ -1.84 SOL** (at 2x fees -2.40 SOL), 866 fills over 433
+coins, 433 round trips, win rate 11.1%, max drawdown 19.6%,
+guardrails met. Still losing: the wide take-profit rarely lands.
+
+## Test 4 — synthetic lockstep replay, v3 sniper (2026-12-09)
+
+Same hand-built stream as Test 1, but with 3 distinct buyers (the
+v3 buyer-count filter allows at most 4; a 6-buyer variant is
+correctly skipped). Result: exit 0; batch 0 buys 17100000 lamports;
+batch 2 sells all 500000 tokens at the +50% mark (TP +15%
+triggered). A 6-distinct-buyer launch is skipped by design.
+
+## Test 5 — grade-local v3 (launch sniper)
+
+(TODO: fill in after running `grade-local`.)
