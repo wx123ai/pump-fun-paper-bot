@@ -17,10 +17,13 @@ Strategy: launch sniper on fresh SOL-quoted pump.fun curves.
     round trip counts toward the 20-coin guardrail. At most 5 open
     positions, at most 4 new buys per batch. Only mints touched by
     the current batch are considered, so the loop stays fast.
-  * SELL the whole position at +15% (take profit), -12% (stop loss),
-    after 10 slots of holding, or at once if the creator sells while
-    we hold. CompleteEvent / end-of-replay closes are the harness's
-    own. Buys and sells allow wide slippage so exits actually fill.
+  * SELL the whole position at +25% (take profit), -10% (stop loss),
+    after 30 slots of holding, or at once if the creator sells while
+    we hold. A coin that keeps qualifying may be bought a second time
+    (within 15 slots of creation) to build the stake as its real
+    reserves grow. CompleteEvent / end-of-replay closes are the
+    harness's own. Buys and sells allow wide slippage so exits
+    actually fill.
   * One buy attempt per mint ever: a failed order already paid tx fees,
     so there is no point chasing it.
 """
@@ -36,7 +39,8 @@ MAX_AGE_SLOTS = 5               # only snipe launches in their first slots
 MIN_REAL_SOL = 500_000_000      # >= 0.5 SOL of real reserves first
 MAX_DEV_BUY = 2_500_000_000     # creator's own buys at most 2.5 SOL
 MAX_BUYERS = 4                  # distinct non-creator buyers at most
-HOLD_SLOTS = 10                 # fast scalp: never hold past this
+HOLD_SLOTS = 30                 # scalp: never hold past this
+MAX_ADD_AGE_SLOTS = 15          # second buy allowed within this age
 SLIPPAGE_BPS = 10_000           # wide: fills must not be refused
 
 
@@ -51,7 +55,7 @@ class Bot:
         self.mints = {}          # mint -> dict of launch stats
         self.entries = {}        # mint -> (quote_lamports, token_amount, slot)
         self.pending = {}        # client_id -> (mint, side)
-        self.attempted = set()   # mints we already tried to buy once
+        self.attempted = {}     # mint -> buy attempts so far (max 2)
         self.seq_n = 0
 
     # -- event intake -------------------------------------------------
@@ -135,14 +139,19 @@ class Bot:
         for mint in sorted(touched):
             if len(out) >= MAX_BUYS_PER_BATCH or open_n >= self.max_open:
                 break
-            if mint in held or mint in self.attempted:
+            if mint in held:
+                continue
+            tries = self.attempted.get(mint, 0)
+            if tries >= 2:
                 continue
             if any(m == mint for (m, _s) in self.pending.values()):
                 continue
             st = self.mints.get(mint)
             if st is None or st["complete"]:
                 continue
-            if slot - st["create_slot"] > MAX_AGE_SLOTS:
+            if tries == 1 and slot - st["create_slot"] > MAX_ADD_AGE_SLOTS:
+                continue
+            if tries == 0 and slot - st["create_slot"] > MAX_AGE_SLOTS:
                 continue
             if st["rq"] < MIN_REAL_SOL:
                 continue
@@ -181,8 +190,8 @@ class Bot:
             if vt <= 0 or et <= 0:
                 continue
             # current price vs entry price: vq/vt vs eq/et
-            take = vq * et * 20 >= eq * vt * 23   # >= +15%
-            stop = vq * et * 25 <= eq * vt * 22   # <= -12%
+            take = vq * et * 4 >= eq * vt * 5    # >= +25%
+            stop = vq * et * 10 <= eq * vt * 9   # <= -10%
             aged = slot - eslot >= HOLD_SLOTS
             st = self.mints.get(mint)
             dev_dump = bool(st and st["dev_sold"])
@@ -240,7 +249,7 @@ class Bot:
             for mint, size in self.buy_candidates(slot, cash, touched):
                 cid = self.new_id("b")
                 self.pending[cid] = (mint, "buy")
-                self.attempted.add(mint)
+                self.attempted[mint] = self.attempted.get(mint, 0) + 1
                 orders.append({
                     "side": "buy",
                     "client_id": cid,
